@@ -38,6 +38,12 @@ from mcp_email_server.log import logger
 # Maximum body length before truncation (characters)
 MAX_BODY_LENGTH = 20000
 
+# Raised for any server-local attachment path. Constant on purpose: it must not
+# reveal whether the requested path exists.
+_PATH_ATTACHMENTS_REFUSED = (
+    "Server-local attachment paths are disabled on this server. Send the file content with inline_attachments instead."
+)
+
 # Common Archive folder names, used as a fallback when no RFC 6154 \Archive flag is found.
 _ARCHIVE_FOLDER_CANDIDATES = ("Archive", "Archives", "[Gmail]/All Mail")
 
@@ -1537,38 +1543,6 @@ class EmailClient:
             "content_base64": encoded,
         }
 
-    def _validate_attachment(self, file_path: str) -> Path:
-        """Validate attachment file path."""
-        path = Path(file_path)
-        if not path.exists():
-            msg = f"Attachment file not found: {file_path}"
-            logger.error(msg)
-            raise FileNotFoundError(msg)
-
-        if not path.is_file():
-            msg = f"Attachment path is not a file: {file_path}"
-            logger.error(msg)
-            raise ValueError(msg)
-
-        return path
-
-    def _resolve_path_attachment(self, file_path: str) -> _ResolvedAttachment:
-        """Read a file path into a _ResolvedAttachment with correct maintype/subtype.
-
-        Replaces the old ``MIMEApplication(_subtype=mime_type.split("/")[1])``
-        flow, which mangled non-application MIME types (e.g. ``image/png``
-        became ``application/png``).
-        """
-        path = self._validate_attachment(file_path)
-        with open(path, "rb") as f:
-            data = f.read()
-
-        mime_type, _ = mimetypes.guess_type(str(path))
-        if mime_type is None or "/" not in mime_type:
-            mime_type = "application/octet-stream"
-        maintype, _, subtype = mime_type.partition("/")
-        return _ResolvedAttachment(filename=path.name, data=data, maintype=maintype, subtype=subtype)
-
     def _build_attachment_part(self, resolved: _ResolvedAttachment) -> MIMEBase:
         """Build a MIMEBase part from a resolved attachment, preserving maintype/subtype.
 
@@ -1587,22 +1561,26 @@ class EmailClient:
         path_attachments: list[str] | None,
         inline_attachments: list[InlineAttachment] | None = None,
     ) -> list[_ResolvedAttachment]:
-        """Normalize the two attachment-input shapes into a single resolved list.
+        """Decode, cap, and collect the attachments for one message.
 
-        Path-based attachments are validated and read first; inline attachments
-        are then decoded, capped, and appended. The per-item and aggregate caps
-        for the inline list are read from the live settings (so env overrides
-        take effect without restart). Errors are raised with stable messages
-        that never include the base64 payload.
+        Homelab divergence from upstream: server-local paths are refused
+        outright, before any filesystem access. The path form read any file
+        the process could open, including ``/proc/self/environ``, which holds
+        the account password, and a remote MCP client shares no filesystem
+        with this server anyway. There is deliberately no setting to turn it
+        back on. Upstream closed the same gap with a directory policy
+        (upstream issue 256, PR 343); see that before relaxing this.
+
+        Inline attachments are decoded, capped, and appended. The per-item and
+        aggregate caps are read from the live settings (so env overrides take
+        effect without restart). Errors are raised with stable messages that
+        never include the base64 payload.
         """
-        resolved: list[_ResolvedAttachment] = []
         if path_attachments:
-            for file_path in path_attachments:
-                try:
-                    resolved.append(self._resolve_path_attachment(file_path))
-                except Exception as e:
-                    logger.error(f"Failed to attach file {file_path}: {e}")
-                    raise
+            logger.warning(f"Refused {len(path_attachments)} server-local attachment path(s): {path_attachments!r}")
+            raise PermissionError(_PATH_ATTACHMENTS_REFUSED)
+
+        resolved: list[_ResolvedAttachment] = []
         if not inline_attachments:
             return resolved
 
@@ -1670,10 +1648,10 @@ class EmailClient:
         Builds MIME structure, sets headers (Subject, From, To, Cc, Date,
         Message-Id, threading headers). Synchronous — no I/O.
 
-        Two attachment inputs that are concatenated server-side:
+        Attachment inputs:
 
-        - ``attachments`` is a list of absolute paths on the server's
-          filesystem, resolved via :py:meth:`_resolve_path_attachment`.
+        - ``attachments`` (server-local paths) is refused with
+          ``PermissionError``; see :py:meth:`_resolve_attachments`.
         - ``inline_attachments`` is a list of
           :py:class:`~mcp_email_server.emails.models.InlineAttachment` objects
           carrying base64-encoded bytes, resolved via

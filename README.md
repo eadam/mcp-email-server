@@ -257,7 +257,7 @@ Once enabled, you can use the `download_attachment` tool to save email attachmen
 
 Path-based attachment APIs assume the MCP client and server share a filesystem. That is rarely true in practice — remote MCP clients (Claude Desktop on a different machine, MCP server portals, network-deployed clients) can hand the server a file path that doesn't exist inside the server's namespace. To support those clients, both directions of the attachment API have an inline (base64) mode.
 
-**Sending: `inline_attachments` parameter** on `send_email` and `save_to_mailbox`. Each item is `{filename, content_base64, mime_type?}`. Filenames are sanitized server-side (path separators stripped, control chars rejected); MIME type is auto-detected from the filename if omitted. Combines with any path-based `attachments` array. Defaults: 15 MiB per item, 20 MiB aggregate — override via the two `MCP_EMAIL_SERVER_MAX_INLINE_ATTACHMENT_BYTES*` envs.
+**Sending: `inline_attachments` parameter** on `send_email` and `save_to_mailbox`. Each item is `{filename, content_base64, mime_type?}`. Filenames are sanitized server-side (path separators stripped, control chars rejected); MIME type is auto-detected from the filename if omitted. The path-based `attachments` parameter is refused in this fork, because it let a caller attach any file the server process could read. Defaults: 15 MiB per item, 20 MiB aggregate — override via the two `MCP_EMAIL_SERVER_MAX_INLINE_ATTACHMENT_BYTES*` envs.
 
 **Receiving: `inline: bool` parameter** on `download_attachment`. When True, the response carries `content_base64` and `saved_path` is `None`; when False (the default), behavior is unchanged. Default cap 20 MiB — override via `MCP_EMAIL_SERVER_MAX_INLINE_DOWNLOAD_BYTES`.
 

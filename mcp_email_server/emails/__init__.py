@@ -97,8 +97,8 @@ class EmailHandler(abc.ABC):
             cc: List of CC email addresses.
             bcc: List of BCC email addresses.
             html: Whether to send as HTML (True) or plain text (False).
-            attachments: List of server-local file paths to attach. Only usable
-                when the MCP client and the server share a filesystem.
+            attachments: Server-local file paths. Refused with PermissionError
+                in this fork; use inline_attachments.
             in_reply_to: Message-ID of the email being replied to (for threading).
             references: Space-separated Message-IDs for the thread chain.
             reply_to: Address to set as Reply-To header (overrides From for replies).

@@ -1,6 +1,7 @@
 """Tests for the save_to_mailbox feature — IMAP APPEND to arbitrary folders."""
 
 import asyncio
+import base64
 from email.mime.text import MIMEText
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -8,6 +9,7 @@ import pytest
 
 from mcp_email_server.config import EmailServer, EmailSettings
 from mcp_email_server.emails.classic import ClassicEmailHandler, EmailClient, _validate_flags
+from mcp_email_server.emails.models import InlineAttachment
 
 # ---------------------------------------------------------------------------
 # Shared fixtures
@@ -188,7 +190,12 @@ class TestComposeMessage:
             recipients=["r@example.com"],
             subject="Attach",
             body="see attached",
-            attachments=[str(test_file)],
+            inline_attachments=[
+                InlineAttachment(
+                    filename=test_file.name,
+                    content_base64=base64.b64encode(test_file.read_bytes()).decode("ascii"),
+                )
+            ],
         )
         assert msg.get_content_type() == "multipart/mixed"
 
@@ -420,6 +427,20 @@ class TestClassicEmailHandlerSaveToMailbox:
                 body="body",
                 flags=[r"\Seen) {9999}"],
             )
+
+
+class TestSaveToMailboxRefusesPaths:
+    """Drafts skip the recipient allowlist, so this is the route a path read would have used."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["/proc/self/environ", "/nonexistent/file.pdf"])
+    async def test_path_attachment_never_reaches_imap(self, email_settings, mock_imap, path):
+        handler = ClassicEmailHandler(email_settings)
+        with patch("mcp_email_server.emails.classic.aioimaplib") as mock_lib:
+            mock_lib.IMAP4_SSL.return_value = mock_imap
+            with pytest.raises(PermissionError, match="inline_attachments instead"):
+                await handler.save_to_mailbox(recipients=["r@example.com"], subject="s", body="b", attachments=[path])
+        mock_imap.append.assert_not_called()
 
 
 class TestSaveToMailboxWithoutSmtp:

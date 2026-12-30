@@ -341,7 +341,7 @@ async def send_email(
         list[str] | None,
         Field(
             default=None,
-            description="A list of absolute file paths to attach to the email. Supports common file types (documents, images, archives, etc.).",
+            description="Disabled on this server: any path is refused. Use inline_attachments instead.",
         ),
     ] = None,
     in_reply_to: Annotated[
@@ -370,9 +370,8 @@ async def send_email(
         Field(
             default=None,
             description=(
-                "Attachments shipped as inline base64 bytes — use this when the MCP client and the server "
-                "do not share a filesystem (i.e. always, for remote MCP clients). Each item is "
-                "{filename, content_base64, mime_type?}. Combined with any path-based `attachments`. "
+                "Attachments shipped as inline base64 bytes. This is the only way to attach a file. Each item is "
+                "{filename, content_base64, mime_type?}. "
                 "Per-item and aggregate caps configurable via MCP_EMAIL_SERVER_MAX_INLINE_ATTACHMENT_BYTES* envs."
             ),
         ),
@@ -436,7 +435,7 @@ async def save_to_mailbox(
         list[str] | None,
         Field(
             default=None,
-            description="A list of absolute file paths to attach to the email.",
+            description="Disabled on this server: any path is refused. Use inline_attachments instead.",
         ),
     ] = None,
     in_reply_to: Annotated[
@@ -465,9 +464,8 @@ async def save_to_mailbox(
         Field(
             default=None,
             description=(
-                "Attachments shipped as inline base64 bytes — use this when the MCP client and the server "
-                "do not share a filesystem. Each item is {filename, content_base64, mime_type?}. "
-                "Combined with any path-based `attachments`."
+                "Attachments shipped as inline base64 bytes. This is the only way to attach a file. Each item is "
+                "{filename, content_base64, mime_type?}."
             ),
         ),
     ] = None,

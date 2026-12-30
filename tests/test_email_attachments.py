@@ -34,6 +34,11 @@ def email_client(email_server):
     return EmailClient(email_server, sender="Test User <test@example.com>")
 
 
+def _inline_file(path) -> InlineAttachment:
+    """Ship a local test file the way a remote MCP client does: as inline base64."""
+    return InlineAttachment(filename=path.name, content_base64=base64.b64encode(path.read_bytes()).decode("ascii"))
+
+
 class TestEmailAttachments:
     @pytest.mark.asyncio
     async def test_send_email_with_single_attachment(self, email_client, tmp_path):
@@ -52,7 +57,7 @@ class TestEmailAttachments:
                 recipients=["recipient@example.com"],
                 subject="Test with attachment",
                 body="Please see attached file",
-                attachments=[str(test_file)],
+                inline_attachments=[_inline_file(test_file)],
             )
 
             # Verify SMTP methods were called
@@ -90,7 +95,7 @@ class TestEmailAttachments:
                 recipients=["recipient@example.com"],
                 subject="Test with multiple attachments",
                 body="Please see attached files",
-                attachments=[str(file1), str(file2), str(file3)],
+                inline_attachments=[_inline_file(file1), _inline_file(file2), _inline_file(file3)],
             )
 
             mock_smtp.send_message.assert_called_once()
@@ -123,42 +128,6 @@ class TestEmailAttachments:
             assert not message.is_multipart()
 
     @pytest.mark.asyncio
-    async def test_send_email_attachment_file_not_found(self, email_client):
-        """Test error handling when attachment file doesn't exist."""
-        mock_smtp = AsyncMock()
-        mock_smtp.__aenter__ = AsyncMock(return_value=mock_smtp)
-        mock_smtp.__aexit__ = AsyncMock()
-
-        with patch("mcp_email_server.emails.classic.aiosmtplib.SMTP", return_value=mock_smtp):
-            with pytest.raises(FileNotFoundError, match="Attachment file not found"):
-                await email_client.send_email(
-                    recipients=["recipient@example.com"],
-                    subject="Test",
-                    body="Test",
-                    attachments=["/nonexistent/file.pdf"],
-                )
-
-    @pytest.mark.asyncio
-    async def test_send_email_attachment_is_directory(self, email_client, tmp_path):
-        """Test error handling when attachment path is a directory."""
-        # Create a directory
-        test_dir = tmp_path / "test_directory"
-        test_dir.mkdir()
-
-        mock_smtp = AsyncMock()
-        mock_smtp.__aenter__ = AsyncMock(return_value=mock_smtp)
-        mock_smtp.__aexit__ = AsyncMock()
-
-        with patch("mcp_email_server.emails.classic.aiosmtplib.SMTP", return_value=mock_smtp):
-            with pytest.raises(ValueError, match="Attachment path is not a file"):
-                await email_client.send_email(
-                    recipients=["recipient@example.com"],
-                    subject="Test",
-                    body="Test",
-                    attachments=[str(test_dir)],
-                )
-
-    @pytest.mark.asyncio
     async def test_send_email_html_with_attachments(self, email_client, tmp_path):
         """Test sending HTML email with attachments."""
         test_file = tmp_path / "report.pdf"
@@ -174,7 +143,7 @@ class TestEmailAttachments:
                 subject="HTML email with attachment",
                 body="<h1>Report</h1><p>See attached</p>",
                 html=True,
-                attachments=[str(test_file)],
+                inline_attachments=[_inline_file(test_file)],
             )
 
             mock_smtp.send_message.assert_called_once()
@@ -199,7 +168,7 @@ class TestEmailAttachments:
         for filename, content in files.items():
             file_path = tmp_path / filename
             file_path.write_bytes(content)
-            test_files.append(str(file_path))
+            test_files.append(_inline_file(file_path))
 
         mock_smtp = AsyncMock()
         mock_smtp.__aenter__ = AsyncMock(return_value=mock_smtp)
@@ -210,7 +179,7 @@ class TestEmailAttachments:
                 recipients=["recipient@example.com"],
                 subject="Test MIME types",
                 body="Various file types",
-                attachments=test_files,
+                inline_attachments=test_files,
             )
 
             mock_smtp.send_message.assert_called_once()
@@ -815,7 +784,7 @@ class TestAttachmentMimeCorrectness:
                 recipients=["recipient@example.com"],
                 subject="png test",
                 body="see attached",
-                attachments=[str(png_path)],
+                inline_attachments=[_inline_file(png_path)],
             )
 
         attachment_parts = self._sent_attachment_parts(mock_smtp)
@@ -839,7 +808,7 @@ class TestAttachmentMimeCorrectness:
                 recipients=["recipient@example.com"],
                 subject="text test",
                 body="see attached",
-                attachments=[str(txt_path)],
+                inline_attachments=[_inline_file(txt_path)],
             )
 
         attachment_parts = self._sent_attachment_parts(mock_smtp)
@@ -861,7 +830,7 @@ class TestAttachmentMimeCorrectness:
                 recipients=["recipient@example.com"],
                 subject="weird test",
                 body="see attached",
-                attachments=[str(weird_path)],
+                inline_attachments=[_inline_file(weird_path)],
             )
 
         attachment_parts = self._sent_attachment_parts(mock_smtp)
@@ -891,6 +860,36 @@ def smtp_sink():
 
 def _attachment_parts(sent_message):
     return [p for p in sent_message.walk() if str(p.get("Content-Disposition", "")).startswith("attachment")]
+
+
+class TestPathAttachmentsRefused:
+    """Server-local paths are refused before the filesystem or network is touched.
+
+    The path form used to read any file the server process could open, including
+    /proc/self/environ, where this deployment keeps the account password.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["/proc/self/environ", "/etc/passwd", "/nonexistent/file.pdf", "relative.txt"])
+    async def test_send_email_refuses_any_path(self, email_client, smtp_sink, path):
+        with patch("mcp_email_server.emails.classic.aiosmtplib.SMTP", return_value=smtp_sink) as smtp_class:
+            with pytest.raises(PermissionError, match="inline_attachments instead") as excinfo:
+                await email_client.send_email(["r@example.com"], "s", "b", attachments=[path])
+        smtp_class.assert_not_called()
+        # Same message whether or not the path exists, and the path is not echoed.
+        assert path not in str(excinfo.value)
+
+    def test_path_is_refused_even_alongside_valid_inline(self, email_client, tmp_path):
+        path = tmp_path / "from-disk.txt"
+        path.write_text("disk content")
+        with pytest.raises(PermissionError):
+            email_client.compose_message(
+                ["r@example.com"], "s", "b", attachments=[str(path)], inline_attachments=[_inline(b"ok", "ok.txt")]
+            )
+
+    def test_empty_path_list_is_still_accepted(self, email_client):
+        msg = email_client.compose_message(["r@example.com"], "s", "b", attachments=[])
+        assert not msg.is_multipart()
 
 
 class TestInlineSendAttachments:
@@ -926,21 +925,6 @@ class TestInlineSendAttachments:
             )
         parts = _attachment_parts(smtp_sink.send_message.call_args[0][0])
         assert [p.get_filename() for p in parts] == ["a.txt", "b.txt", "c.txt"]
-
-    @pytest.mark.asyncio
-    async def test_mixed_inline_and_path_attachments(self, email_client, smtp_sink, tmp_path):
-        path = tmp_path / "from-disk.txt"
-        path.write_text("disk content")
-        with patch("mcp_email_server.emails.classic.aiosmtplib.SMTP", return_value=smtp_sink):
-            await email_client.send_email(
-                recipients=["r@example.com"],
-                subject="mixed",
-                body="see attached",
-                attachments=[str(path)],
-                inline_attachments=[_inline(b"inline content", "from-inline.txt")],
-            )
-        parts = _attachment_parts(smtp_sink.send_message.call_args[0][0])
-        assert [p.get_filename() for p in parts] == ["from-disk.txt", "from-inline.txt"]
 
     @pytest.mark.asyncio
     async def test_backward_compat_no_attachments(self, email_client, smtp_sink):
